@@ -6,12 +6,13 @@
 
 ## Что понадобится
 
-- macOS или Linux, терминал с bash/zsh и Python 3.
+- Windows с Windows PowerShell и Python 3, либо macOS/Linux с bash/zsh и Python 3.
 - Codex с доступом к папке проекта и разрешением на локальную диагностику.
 - Для macOS: системные `sysctl` и `vm_stat`; для Linux: доступ к `/proc`.
-- Для дополнительных секций: `ps` для процессов, `lsof` для портов.
+- Для дополнительных секций на macOS/Linux: `ps` для процессов, `lsof` для портов.
+- На Windows базовая диагностика использует Win32 API. Для списка процессов нужны счётчики CIM, для портов — командлет `Get-NetTCPConnection`.
 
-Python-пакеты устанавливать не нужно. Windows этим примером не поддерживается.
+Python-пакеты устанавливать не нужно.
 Диагностика относится к машине, где выполняется Python: в удалённой среде
 это будет удалённая машина, а не ваш ноутбук.
 
@@ -34,7 +35,15 @@ Skill задаёт процедуру, а Python выполняет измере
 ## 1. Проверьте инструмент
 
 Откройте терминал в корне проекта — в папке, где лежит этот README.
-Выполните:
+В Windows PowerShell выполните:
+
+```powershell
+$env:TOOL_ARGS = '{"section":"load,mem,disk"}'
+python tools/system-stats/system-stats.py
+Remove-Item Env:TOOL_ARGS
+```
+
+В bash/zsh выполните:
 
 ```bash
 TOOL_ARGS='{"section":"load,mem,disk"}' python3 tools/system-stats/system-stats.py
@@ -69,7 +78,15 @@ TOOL_ARGS='{"section":"load,mem,disk"}' python3 tools/system-stats/system-stats.
 
 Успех явного выбора не засчитывайте как успех автоматического выбора.
 
-Ожидаемый формат ответа (условный пример, не измерения вашей машины):
+Ожидаемый формат ответа на Windows (условные числа):
+
+```text
+Загрузка CPU: 12% при 8 логических процессорах.
+Память: доступно около 25% от общего объёма.
+Системный диск C:\: занято 63%.
+```
+
+На macOS и Linux формат нагрузки и путь диска отличаются:
 
 ```text
 Нагрузка: средняя за 5 минут — 1,2 при 8 логических CPU.
@@ -90,7 +107,16 @@ TOOL_ARGS='{"section":"load,mem,disk"}' python3 tools/system-stats/system-stats.
 Ожидается запуск с `section=uptime` и ответ по этой секции.
 Результат одной секции выводится без внешнего ключа `uptime`.
 
-Затем в терминале проверьте неправильный аргумент:
+Затем проверьте неправильный аргумент в Windows PowerShell:
+
+```powershell
+$env:TOOL_ARGS = '{"section":"unknown"}'
+python tools/system-stats/system-stats.py
+$LASTEXITCODE
+Remove-Item Env:TOOL_ARGS
+```
+
+В bash/zsh выполните:
 
 ```bash
 TOOL_ARGS='{"section":"unknown"}' python3 tools/system-stats/system-stats.py
@@ -120,3 +146,33 @@ echo $?
 
 Пороговые значения в справке — учебные ориентиры. Этот короткий снимок
 не устанавливает причину торможения и не заменяет полноценную диагностику.
+
+## Дополнительное задание. Текущая погода через OpenWeather
+
+Скилл `local-weather` использует [справку](knowledge/local-weather/local-weather.md)
+и [Python-инструмент](tools/local-weather/local-weather.py). Для живого
+запуска нужен [ключ OpenWeather](https://home.openweathermap.org/api_keys).
+
+В PowerShell из корня проекта подставьте свой город и код страны. Команда
+ввода ключа скрывает его и передаёт в окружение текущего сеанса.
+
+```powershell
+$env:OPENWEATHER_HOME_CITY = 'Лиссабон,PT'
+$env:OPENWEATHER_API_KEY = [System.Net.NetworkCredential]::new(
+    '', (Read-Host 'Ключ OpenWeather' -AsSecureString)
+).Password
+$env:TOOL_ARGS = '{}'
+python tools/local-weather/local-weather.py
+Remove-Item Env:TOOL_ARGS
+```
+
+Для проверки в новом чате Codex настройте те же переменные в окружении
+процесса, из которого запускается Codex. Переменные, заданные в одном
+окне PowerShell, наследуют дочерние процессы этого окна.
+
+1. При прямом запуске проверьте город, температуру и остальные погодные поля в JSON.
+2. В новом чате спросите «Какая сейчас погода у меня?». Проверьте, что Codex
+   выбрал `local-weather`, запустил инструмент и сверил ответ с его JSON.
+3. Проверьте отсутствующий ключ и запрос неизвестного города. Ожидаются
+   `missing_api_key` и `location_not_found` соответственно, обе ошибки с кодом 1.
+   Для проверки неизвестного города нужен работающий ключ.

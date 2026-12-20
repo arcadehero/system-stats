@@ -3,6 +3,14 @@
 Run from the project root; args go as JSON in `TOOL_ARGS`, result prints
 to stdout as JSON:
 
+```powershell
+$env:TOOL_ARGS = '{"section":"load,mem,disk"}'
+python tools/system-stats/system-stats.py
+Remove-Item Env:TOOL_ARGS
+```
+
+On macOS or Linux:
+
 ```bash
 TOOL_ARGS='{"section":"load,mem,disk"}' python3 tools/system-stats/system-stats.py
 ```
@@ -15,11 +23,15 @@ TOOL_ARGS='{"section":"load,mem,disk"}' python3 tools/system-stats/system-stats.
 
 ## Sections
 
-- `load` — load average (1/5/15 min) and CPU core count
-- `mem` — total / used / available RAM in bytes (macOS and Linux)
-- `disk` — `/` usage, including `used_pct`
+- `load` — logical CPU count (`cpu_count`) and Windows CPU utilization
+  (`cpu_pct`, sampled over 250 ms), or load average (1/5/15 min) on macOS and Linux
+- `mem` — total / used / available RAM as `*_bytes` and `*_gib`
+- `disk` — usage of the Windows system drive or `/` on macOS and Linux,
+  with total / used / free space as `*_bytes` and `*_gib`, plus `used_pct`
 - `uptime` — system uptime
-- `top` — top processes by CPU (`top_n`)
+- `top` — top processes by CPU (`top_n`). On Windows, `cpu_pct` is
+  the share of total logical CPU capacity and `mem_pct` is the working
+  set as a percentage of visible physical RAM.
 - `ports` — listening TCP ports
 - `bench` — SHA-256 throughput benchmark (`mb`)
 - `all` — all sections; explicit only, cannot be combined with others
@@ -38,6 +50,9 @@ TOOL_ARGS='{"section":"load,mem,disk"}' python3 tools/system-stats/system-stats.
 
 ## Interpretation
 
-- Compare `loadavg_5m` with `cpu_count`.
+- Use `*_gib` values to report RAM and disk capacity. They are rounded
+  to two decimal places. Use the byte counts to calculate percentages.
+- On Windows, report `cpu_pct` directly as CPU utilization.
+  On macOS and Linux, compare `loadavg_5m` with `cpu_count`.
 - Flag RAM when available is below ~10% of total; flag disk when
   `used_pct` is above 90%.
