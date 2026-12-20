@@ -146,3 +146,33 @@ echo $?
 
 Пороговые значения в справке — учебные ориентиры. Этот короткий снимок
 не устанавливает причину торможения и не заменяет полноценную диагностику.
+
+## Дополнительное задание. Текущая погода через OpenWeather
+
+Скилл `local-weather` использует [справку](knowledge/local-weather/local-weather.md)
+и [Python-инструмент](tools/local-weather/local-weather.py). Для живого
+запуска нужен [ключ OpenWeather](https://home.openweathermap.org/api_keys).
+
+В PowerShell из корня проекта подставьте свой город и код страны. Команда
+ввода ключа скрывает его и передаёт в окружение текущего сеанса.
+
+```powershell
+$env:OPENWEATHER_HOME_CITY = 'Лиссабон,PT'
+$env:OPENWEATHER_API_KEY = [System.Net.NetworkCredential]::new(
+    '', (Read-Host 'Ключ OpenWeather' -AsSecureString)
+).Password
+$env:TOOL_ARGS = '{}'
+python tools/local-weather/local-weather.py
+Remove-Item Env:TOOL_ARGS
+```
+
+Для проверки в новом чате Codex настройте те же переменные в окружении
+процесса, из которого запускается Codex. Переменные, заданные в одном
+окне PowerShell, наследуют дочерние процессы этого окна.
+
+1. При прямом запуске проверьте город, температуру и остальные погодные поля в JSON.
+2. В новом чате спросите «Какая сейчас погода у меня?». Проверьте, что Codex
+   выбрал `local-weather`, запустил инструмент и сверил ответ с его JSON.
+3. Проверьте отсутствующий ключ и запрос неизвестного города. Ожидаются
+   `missing_api_key` и `location_not_found` соответственно, обе ошибки с кодом 1.
+   Для проверки неизвестного города нужен работающий ключ.
