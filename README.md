@@ -6,12 +6,13 @@
 
 ## Что понадобится
 
-- macOS или Linux, терминал с bash/zsh и Python 3.
+- Windows с Windows PowerShell и Python 3, либо macOS/Linux с bash/zsh и Python 3.
 - Codex с доступом к папке проекта и разрешением на локальную диагностику.
 - Для macOS: системные `sysctl` и `vm_stat`; для Linux: доступ к `/proc`.
-- Для дополнительных секций: `ps` для процессов, `lsof` для портов.
+- Для дополнительных секций на macOS/Linux: `ps` для процессов, `lsof` для портов.
+- На Windows базовая диагностика использует Win32 API. Для списка процессов нужны счётчики CIM, для портов — командлет `Get-NetTCPConnection`.
 
-Python-пакеты устанавливать не нужно. Windows этим примером не поддерживается.
+Python-пакеты устанавливать не нужно.
 Диагностика относится к машине, где выполняется Python: в удалённой среде
 это будет удалённая машина, а не ваш ноутбук.
 
@@ -34,7 +35,15 @@ Skill задаёт процедуру, а Python выполняет измере
 ## 1. Проверьте инструмент
 
 Откройте терминал в корне проекта — в папке, где лежит этот README.
-Выполните:
+В Windows PowerShell выполните:
+
+```powershell
+$env:TOOL_ARGS = '{"section":"load,mem,disk"}'
+python tools/system-stats/system-stats.py
+Remove-Item Env:TOOL_ARGS
+```
+
+В bash/zsh выполните:
 
 ```bash
 TOOL_ARGS='{"section":"load,mem,disk"}' python3 tools/system-stats/system-stats.py
@@ -69,7 +78,15 @@ TOOL_ARGS='{"section":"load,mem,disk"}' python3 tools/system-stats/system-stats.
 
 Успех явного выбора не засчитывайте как успех автоматического выбора.
 
-Ожидаемый формат ответа (условный пример, не измерения вашей машины):
+Ожидаемый формат ответа на Windows (условные числа):
+
+```text
+Загрузка CPU: 12% при 8 логических процессорах.
+Память: доступно около 25% от общего объёма.
+Системный диск C:\: занято 63%.
+```
+
+На macOS и Linux формат нагрузки и путь диска отличаются:
 
 ```text
 Нагрузка: средняя за 5 минут — 1,2 при 8 логических CPU.
@@ -90,7 +107,16 @@ TOOL_ARGS='{"section":"load,mem,disk"}' python3 tools/system-stats/system-stats.
 Ожидается запуск с `section=uptime` и ответ по этой секции.
 Результат одной секции выводится без внешнего ключа `uptime`.
 
-Затем в терминале проверьте неправильный аргумент:
+Затем проверьте неправильный аргумент в Windows PowerShell:
+
+```powershell
+$env:TOOL_ARGS = '{"section":"unknown"}'
+python tools/system-stats/system-stats.py
+$LASTEXITCODE
+Remove-Item Env:TOOL_ARGS
+```
+
+В bash/zsh выполните:
 
 ```bash
 TOOL_ARGS='{"section":"unknown"}' python3 tools/system-stats/system-stats.py

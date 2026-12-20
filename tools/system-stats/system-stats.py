@@ -8,6 +8,7 @@ arguments print {"error": ...} and exit 1; a failed collector puts "error"
 inside its section while the tool still exits 0.
 """
 
+import ctypes
 import hashlib
 import json
 import os
@@ -18,7 +19,7 @@ import subprocess
 import sys
 import time
 
-SYSTEM = platform.system()  # "Darwin" | "Linux"
+SYSTEM = platform.system()
 DEFAULT_TOP_N = 5
 MAX_TOP_N = 100
 DEFAULT_BENCH_MB = 64
@@ -40,7 +41,59 @@ def _section(fn):
         return {"error": str(e)}
 
 
+def _windows_json(script):
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+         "$ErrorActionPreference = 'Stop'; "
+         "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); " + script],
+        capture_output=True, encoding="utf-8", errors="replace", timeout=CMD_TIMEOUT,
+    )
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or f"PowerShell exit code {result.returncode}")
+    return json.loads(result.stdout)
+
+
+def _windows_cpu_times():
+    from ctypes import wintypes
+
+    idle, kernel, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    if not kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return tuple((value.dwHighDateTime << 32) | value.dwLowDateTime
+                 for value in (idle, kernel, user))
+
+
+def _windows_memory():
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [
+            ("length", ctypes.c_uint32),
+            ("memory_load", ctypes.c_uint32),
+            ("total_physical", ctypes.c_uint64),
+            ("available_physical", ctypes.c_uint64),
+            ("total_page_file", ctypes.c_uint64),
+            ("available_page_file", ctypes.c_uint64),
+            ("total_virtual", ctypes.c_uint64),
+            ("available_virtual", ctypes.c_uint64),
+            ("available_extended_virtual", ctypes.c_uint64),
+        ]
+
+    status = MemoryStatus()
+    status.length = ctypes.sizeof(status)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    if not kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return status.total_physical, status.available_physical
+
+
 def collect_load():
+    if SYSTEM == "Windows":
+        start = _windows_cpu_times()
+        time.sleep(0.25)
+        idle, kernel, user = (end - begin for end, begin in zip(_windows_cpu_times(), start))
+        total = kernel + user
+        return {"cpu_pct": round(100 * (total - idle) / total, 1),
+                "cpu_count": os.cpu_count()}
     l1, l5, l15 = os.getloadavg()
     return {
         "loadavg_1m": round(l1, 2),
@@ -81,26 +134,50 @@ def _mem_linux():
     }
 
 
+def _gib(byte_count):
+    return round(byte_count / (1024 ** 3), 2)
+
+
 def collect_mem():
-    if SYSTEM == "Darwin":
-        return _mem_darwin()
-    if SYSTEM == "Linux":
-        return _mem_linux()
-    return {"error": f"unsupported platform: {SYSTEM}"}
+    if SYSTEM == "Windows":
+        total, available = _windows_memory()
+        memory = {"total_bytes": total, "used_bytes": total - available,
+                  "available_bytes": available}
+    elif SYSTEM == "Darwin":
+        memory = _mem_darwin()
+    elif SYSTEM == "Linux":
+        memory = _mem_linux()
+    else:
+        return {"error": f"unsupported platform: {SYSTEM}"}
+
+    return {
+        **memory,
+        "total_gib": _gib(memory["total_bytes"]),
+        "used_gib": _gib(memory["used_bytes"]),
+        "available_gib": _gib(memory["available_bytes"]),
+    }
 
 
 def collect_disk():
-    usage = shutil.disk_usage("/")
+    path = os.environ["SystemDrive"] + "\\" if SYSTEM == "Windows" else "/"
+    usage = shutil.disk_usage(path)
     return {
-        "path": "/",
+        "path": path,
         "total_bytes": usage.total,
         "used_bytes": usage.used,
         "free_bytes": usage.free,
+        "total_gib": _gib(usage.total),
+        "used_gib": _gib(usage.used),
+        "free_gib": _gib(usage.free),
         "used_pct": round(usage.used / usage.total * 100, 1),
     }
 
 
 def _uptime_seconds():
+    if SYSTEM == "Windows":
+        get_tick_count = ctypes.windll.kernel32.GetTickCount64
+        get_tick_count.restype = ctypes.c_uint64
+        return get_tick_count() / 1000
     if SYSTEM == "Darwin":
         out = _run(["sysctl", "-n", "kern.boottime"])
         return time.time() - float(re.search(r"sec = (\d+)", out).group(1))
@@ -120,6 +197,20 @@ def collect_uptime():
 
 
 def collect_top(top_n):
+    if SYSTEM == "Windows":
+        total_memory, _ = _windows_memory()
+        processes = _windows_json(
+            f"$ram = {total_memory}; $logicalCpus = {os.cpu_count() or 1}; "
+            "$processes = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | "
+            "Where-Object { $_.IDProcess -gt 0 -and $_.Name -ne '_Total' } | "
+            "Sort-Object PercentProcessorTime -Descending | "
+            f"Select-Object -First {top_n} | "
+            "ForEach-Object { @{pid = $_.IDProcess; cmd = $_.Name; "
+            "cpu_pct = [Math]::Round($_.PercentProcessorTime / $logicalCpus, 2); "
+            "mem_pct = [Math]::Round(100 * $_.WorkingSet / $ram, 2)} }); "
+            "ConvertTo-Json -InputObject $processes -Compress"
+        )
+        return {"processes": processes}
     if SYSTEM == "Darwin":
         cmd = ["ps", "-Ao", "pid=,pcpu=,pmem=,comm=", "-r"]
     elif SYSTEM == "Linux":
@@ -137,6 +228,16 @@ def collect_top(top_n):
 
 
 def collect_ports():
+    if SYSTEM == "Windows":
+        listening = _windows_json(
+            "$names = @{}; Get-Process | ForEach-Object { $names[$_.Id] = $_.ProcessName }; "
+            "$listeners = @(Get-NetTCPConnection | Where-Object State -eq Listen | "
+            "ForEach-Object { $owner = [int]$_.OwningProcess; $name = $names[$owner]; "
+            "if (-not $name) { $name = 'PID ' + $owner }; "
+            "[PSCustomObject]@{port = $_.LocalPort; process = $name} } | "
+            "Sort-Object port, process -Unique); ConvertTo-Json -InputObject $listeners -Compress"
+        )
+        return {"listening": listening}
     out = _run(["lsof", "+c", "0", "-nP", "-iTCP", "-sTCP:LISTEN"])
     seen = {}
     for line in out.splitlines()[1:]:
